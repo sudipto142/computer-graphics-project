@@ -67,6 +67,231 @@ for(let i=0;i<17;i++){const s=.55+Math.random()*.7;const f=makeFish(fishColors[i
 // A few larger elegant fish
 for(let i=0;i<3;i++){const f=makeFish([0x58c8c5,0xf1a45c,0x9a9be8][i],1.45);f.position.set(-8+i*8,3+i*.7,-7);scene.add(f);fishGroups.push({mesh:f,origin:f.position.clone(),speed:.25+i*.08,phase:i*2,range:5});}
 
+
+// Additional marine life: a larger reef-shark and a small school of bright fish.
+const shark = makeFish(0x829ba8, 2.05);
+shark.position.set(-13, 2.2, -10);
+scene.add(shark);
+fishGroups.push({mesh:shark,origin:shark.position.clone(),speed:.19,phase:1.4,range:4.8});
+for(let i=0;i<5;i++){
+  const f=makeFish([0xf5a45b,0x56d5d0,0xf2d16c,0x9cafff,0xf28ca9][i],.48);
+  f.position.set(-5+i*1.5,1.4+(i%2)*.55,-3-i*.4);
+  scene.add(f);
+  fishGroups.push({mesh:f,origin:f.position.clone(),speed:.52+i*.035,phase:i*1.1,range:2.2});
+}
+// A procedural sea turtle with a domed shell and four flippers.
+const turtle = new THREE.Group();
+const shellMat = new THREE.MeshStandardMaterial({color:0x477b59,roughness:.8});
+const shell = new THREE.Mesh(new THREE.SphereGeometry(.78,18,14),shellMat);
+shell.scale.set(1.12,.48,.88); turtle.add(shell);
+const shellTop = new THREE.Mesh(new THREE.SphereGeometry(.68,16,12),new THREE.MeshStandardMaterial({color:0x9b8a4e,roughness:.75}));
+shellTop.scale.set(1.05,.48,.82); shellTop.position.y=.12; turtle.add(shellTop);
+const turtleSkin = new THREE.MeshStandardMaterial({color:0x6cae83,roughness:.7});
+const head = new THREE.Mesh(new THREE.SphereGeometry(.27,12,10),turtleSkin); head.position.set(.98,.02,0); head.scale.set(1.25,.8,.8); turtle.add(head);
+for(const side of [-1,1]) for(const front of [-1,1]){
+  const flipper = new THREE.Mesh(new THREE.SphereGeometry(.28,10,8),turtleSkin);
+  flipper.scale.set(.9,.18,1.45); flipper.position.set(front*.48,-.12,side*.78);
+  flipper.rotation.y=front*side*.28; turtle.add(flipper);
+}
+turtle.position.set(11,1.1,-5); turtle.scale.setScalar(1.25); scene.add(turtle);
+
+// Natural swimming AI state. Each fish gets an independent roaming target and velocity.
+const worldBounds = { x: 21, yMin: -3.1, yMax: 9.2, z: 14.5 };
+fishGroups.forEach((fish, index) => {
+  fish.velocity = new THREE.Vector3(
+    (Math.random() - 0.5) * 0.35,
+    (Math.random() - 0.5) * 0.12,
+    (Math.random() - 0.5) * 0.25
+  );
+  fish.target = fish.mesh.position.clone();
+  fish.wanderTimer = Math.random() * 2;
+  fish.aiSpeed = 0.75 + Math.random() * 0.55;
+  fish.turnRate = 1.7 + Math.random() * 0.8;
+  fish.manual = false;
+  fish.id = index;
+});
+const _aiDesired = new THREE.Vector3();
+const _aiSteer = new THREE.Vector3();
+const _aiAway = new THREE.Vector3();
+const _aiForward = new THREE.Vector3(1, 0, 0);
+function chooseFishTarget(fish) {
+  const p = fish.mesh.position;
+  // Prefer a nearby roaming destination, but keep every fish inside the reef volume.
+  fish.target.set(
+    THREE.MathUtils.clamp(fish.origin.x + (Math.random() - 0.5) * fish.range * 3.2, -worldBounds.x, worldBounds.x),
+    THREE.MathUtils.clamp(fish.origin.y + (Math.random() - 0.5) * 5.5, worldBounds.yMin, worldBounds.yMax),
+    THREE.MathUtils.clamp(fish.origin.z + (Math.random() - 0.5) * 10, -worldBounds.z, worldBounds.z)
+  );
+  // Occasionally let a fish continue in its current heading for a more natural glide.
+  if (Math.random() < 0.22 && fish.velocity.lengthSq() > 0.01) {
+    fish.target.copy(p).addScaledVector(fish.velocity, 3 + Math.random() * 3);
+    fish.target.x = THREE.MathUtils.clamp(fish.target.x, -worldBounds.x, worldBounds.x);
+    fish.target.y = THREE.MathUtils.clamp(fish.target.y, worldBounds.yMin, worldBounds.yMax);
+    fish.target.z = THREE.MathUtils.clamp(fish.target.z, -worldBounds.z, worldBounds.z);
+  }
+}
+function updateFishAI(dt) {
+  for (let i = 0; i < fishGroups.length; i++) {
+    const fish = fishGroups[i];
+    const mesh = fish.mesh;
+    if (draggingFish && selectedFish === fish) {
+      fish.velocity.set(0, 0, 0);
+      mesh.userData.tail.rotation.y = Math.sin(elapsed * 11) * 0.55;
+      continue;
+    }
+
+    fish.wanderTimer -= dt;
+    if (fish.wanderTimer <= 0 || mesh.position.distanceTo(fish.target) < 1.15) {
+      chooseFishTarget(fish);
+      fish.wanderTimer = 2.2 + Math.random() * 3.6;
+    }
+
+    _aiDesired.copy(fish.target).sub(mesh.position);
+    const distance = _aiDesired.length();
+    if (distance > 0.001) _aiDesired.normalize();
+
+    // Gentle separation prevents fish from occupying exactly the same space.
+    _aiAway.set(0, 0, 0);
+    for (let j = 0; j < fishGroups.length; j++) {
+      if (i === j) continue;
+      const other = fishGroups[j].mesh;
+      const dx = mesh.position.x - other.position.x;
+      const dy = mesh.position.y - other.position.y;
+      const dz = mesh.position.z - other.position.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > 0.001 && d2 < 2.4 * 2.4) {
+        _aiAway.x += dx / d2;
+        _aiAway.y += dy / d2;
+        _aiAway.z += dz / d2;
+      }
+    }
+    if (_aiAway.lengthSq() > 0.0001) {
+      _aiAway.normalize().multiplyScalar(0.72);
+      _aiDesired.add(_aiAway).normalize();
+    }
+
+    // Steering eases velocity toward the desired heading instead of snapping direction.
+    const size = mesh.scale.x || 1;
+    const cruise = (1.05 + fish.aiSpeed * 1.15) / Math.sqrt(Math.max(size, 0.35));
+    _aiSteer.copy(_aiDesired).multiplyScalar(cruise);
+    fish.velocity.lerp(_aiSteer, 1 - Math.exp(-fish.turnRate * dt));
+    if (distance < 1.2) fish.velocity.multiplyScalar(0.94);
+    mesh.position.addScaledVector(fish.velocity, dt);
+
+    // Soft boundary steering keeps fish in view without abrupt teleporting.
+    if (mesh.position.x < -worldBounds.x + 2) fish.target.x = Math.abs(mesh.position.x) + 5;
+    if (mesh.position.x > worldBounds.x - 2) fish.target.x = -Math.abs(mesh.position.x) - 5;
+    if (mesh.position.y < worldBounds.yMin + 1) fish.target.y = 1.5 + Math.random() * 3;
+    if (mesh.position.y > worldBounds.yMax - 1) fish.target.y = 1 + Math.random() * 3;
+    if (mesh.position.z < -worldBounds.z + 2) fish.target.z = 5;
+    if (mesh.position.z > worldBounds.z - 2) fish.target.z = -5;
+
+    const vx = fish.velocity.x, vy = fish.velocity.y, vz = fish.velocity.z;
+    const horizontal = Math.sqrt(vx * vx + vz * vz);
+    if (fish.velocity.lengthSq() > 0.002) {
+      const targetYaw = -Math.atan2(vz, vx);
+      let yawDelta = targetYaw - mesh.rotation.y;
+      yawDelta = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+      mesh.rotation.y += yawDelta * (1 - Math.exp(-fish.turnRate * dt));
+      const targetPitch = Math.atan2(vy, Math.max(horizontal, 0.001));
+      mesh.rotation.z += (targetPitch - mesh.rotation.z) * (1 - Math.exp(-2.2 * dt));
+    }
+    mesh.userData.tail.rotation.y = Math.sin(elapsed * (8 + fish.aiSpeed * 3) + fish.phase) * 0.48;
+  }
+}
+
+// Mouse interaction: click a fish, then drag it through the water.
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const swimPlane = new THREE.Plane();
+const hitPoint = new THREE.Vector3();
+let selectedFish = null, draggingFish = false;
+const toast = document.getElementById('sceneToast');
+function showToast(message){
+  toast.textContent=message; toast.classList.add('visible');
+  clearTimeout(showToast.timer); showToast.timer=setTimeout(()=>toast.classList.remove('visible'),2600);
+}
+function setPointer(event){
+  const rect=renderer.domElement.getBoundingClientRect();
+  pointer.x=((event.clientX-rect.left)/rect.width)*2-1;
+  pointer.y=-((event.clientY-rect.top)/rect.height)*2+1;
+  raycaster.setFromCamera(pointer,camera);
+}
+renderer.domElement.addEventListener('pointerdown',event=>{
+  if(event.button!==0) return;
+  setPointer(event);
+  const pearlHits=raycaster.intersectObjects(pearls.filter(p=>p.visible),true);
+  if(pearlHits.length){
+    const pearl=pearlHits[0].object;
+    const item=pearls.find(p=>p===pearl || p.children.includes(pearl) || p.userData.parts?.includes(pearl));
+    if(item && item.visible){
+      item.visible=false; pearlCount++;
+      document.getElementById('pearlScore').textContent=`✧ PEARLS ${pearlCount} / 5`;
+      showToast(pearlCount===5?'All pearls found! Reef explorer badge unlocked.':`Pearl collected! ${5-pearlCount} left.`);
+      return;
+    }
+  }
+  const fishHits=raycaster.intersectObjects(fishGroups.map(f=>f.mesh),true);
+  if(fishHits.length){
+    let node=fishHits[0].object;
+    while(node.parent && !fishGroups.some(f=>f.mesh===node)) node=node.parent;
+    const entry=fishGroups.find(f=>f.mesh===node);
+    if(entry){
+      selectedFish=entry; draggingFish=true; entry.manual=true; controls.enabled=false;
+      entry.velocity.set(0,0,0);
+      swimPlane.setFromNormalAndCoplanarPoint(new THREE.Vector3(0,0,1),new THREE.Vector3(0,entry.mesh.position.y,entry.mesh.position.z));
+      renderer.domElement.setPointerCapture(event.pointerId);
+      showToast('Fish selected — drag to guide its swim!');
+    }
+  }
+});
+renderer.domElement.addEventListener('pointermove',event=>{
+  if(!draggingFish || !selectedFish) return;
+  setPointer(event);
+  const plane=new THREE.Plane(new THREE.Vector3(0,0,1),-selectedFish.mesh.position.z);
+  if(raycaster.ray.intersectPlane(plane,hitPoint)){
+    selectedFish.mesh.position.x=THREE.MathUtils.clamp(hitPoint.x,-21,21);
+    selectedFish.mesh.position.y=THREE.MathUtils.clamp(hitPoint.y,-3.2,10);
+    selectedFish.target.copy(selectedFish.mesh.position);
+    selectedFish.velocity.set(0,0,0);
+  }
+});
+function releaseFish(){
+  if(!draggingFish) return;
+  draggingFish=false;
+  if (selectedFish) {
+    selectedFish.manual=false;
+    selectedFish.wanderTimer=0.8;
+    // Give the fish a short glide in the direction it was last facing.
+    selectedFish.target.copy(selectedFish.mesh.position).add(new THREE.Vector3(Math.cos(selectedFish.mesh.rotation.y),0,-Math.sin(selectedFish.mesh.rotation.y)).multiplyScalar(4));
+    selectedFish.target.x=THREE.MathUtils.clamp(selectedFish.target.x,-worldBounds.x,worldBounds.x);
+    selectedFish.target.y=THREE.MathUtils.clamp(selectedFish.target.y,worldBounds.yMin,worldBounds.yMax);
+    selectedFish.target.z=THREE.MathUtils.clamp(selectedFish.target.z,-worldBounds.z,worldBounds.z);
+  }
+  controls.enabled=true;
+}
+renderer.domElement.addEventListener('pointerup',releaseFish);
+renderer.domElement.addEventListener('pointercancel',releaseFish);
+renderer.domElement.addEventListener('lostpointercapture',releaseFish);
+
+// Innovative mini-game: five hidden pearls revealed by an underwater sonar pulse.
+const pearls=[];
+let pearlCount=0, sonarUntil=0;
+const pearlPositions=[[-14,-2,2],[-6,2,-13],[3,-1,-8],[13,3,5],[17,-2,-11]];
+for(const pos of pearlPositions){
+  const pearl=new THREE.Group();
+  const orb=new THREE.Mesh(new THREE.SphereGeometry(.24,16,12),new THREE.MeshPhysicalMaterial({color:0xffe6ad,emissive:0x8b5c23,emissiveIntensity:1.1,metalness:.35,roughness:.16}));
+  const halo=new THREE.Mesh(new THREE.SphereGeometry(.39,12,10),new THREE.MeshBasicMaterial({color:0x73f5ff,transparent:true,opacity:.2,wireframe:true}));
+  pearl.add(orb,halo); pearl.position.set(...pos); pearl.visible=false; scene.add(pearl); pearls.push(pearl);
+}
+const sonarWaves=[];
+function echoPulse(){
+  pearls.forEach(p=>{if(pearlCount<5)p.visible=true;});
+  const ring=new THREE.Mesh(new THREE.RingGeometry(.3,.42,64),new THREE.MeshBasicMaterial({color:0x79f7ff,transparent:true,opacity:.85,side:THREE.DoubleSide}));
+  ring.rotation.x=0; ring.position.set(0,1,0); scene.add(ring); sonarWaves.push({mesh:ring,life:0});
+  sonarUntil=elapsed+8; showToast('SONAR PING — five hidden pearls are glowing. Click each pearl!');
+}
+
 // Jellyfish with glowing bell and dangling tentacles
 const jellyGroup=new THREE.Group();const jellyMat=new THREE.MeshStandardMaterial({color:0x9c8cff,emissive:0x5944d9,emissiveIntensity:1.4,transparent:true,opacity:.85});
 const bell=new THREE.Mesh(new THREE.SphereGeometry(.75,20,14,0,Math.PI*2,0,Math.PI*.58),jellyMat);bell.scale.y=.8;jellyGroup.add(bell);
@@ -88,10 +313,16 @@ scene.background=new THREE.Color(0x07506c);
 document.getElementById('dayBtn').onclick=()=>setNight(false);document.getElementById('nightBtn').onclick=()=>setNight(true);
 document.getElementById('pauseBtn').onclick=()=>{paused=!paused;document.getElementById('pauseBtn').textContent=paused?'▶ Play':'Ⅱ Pause';};
 document.getElementById('feedBtn').onclick=feedFish;
+document.getElementById('sonarBtn').onclick=echoPulse;
 document.getElementById('resetBtn').onclick=()=>{camera.position.set(0,8,25);controls.target.set(0,2,0);controls.update();};
 document.getElementById('exploreBtn').onclick=()=>document.getElementById('oceanStage').scrollIntoView({behavior:'smooth'});
 document.getElementById('soundBtn').onclick=()=>{const b=document.getElementById('soundBtn');b.textContent=b.textContent==='♫'?'♪':'♫';b.title='Visual demo: ambient audio is not enabled';};
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);if(!paused){elapsed+=dt;fishGroups.forEach(({mesh,origin,speed,phase,range})=>{const t=elapsed*speed+phase;mesh.position.x=origin.x+Math.sin(t)*range;mesh.position.y=origin.y+Math.sin(t*1.8)*.45;mesh.position.z=origin.z+Math.cos(t*.7)*1.5;mesh.rotation.y=Math.cos(t)*.18;mesh.userData.tail.rotation.y=Math.sin(t*9)*.48;});bubbles.forEach(({mesh,speed,drift})=>{mesh.position.y+=speed*dt;mesh.position.x+=Math.sin(elapsed+drift)*dt*.12;if(mesh.position.y>13){mesh.position.y=-4;mesh.position.x=(Math.random()-.5)*40;}});jellyGroup.position.y=5+Math.sin(elapsed*1.2)*.5;jellyGroup.rotation.z=Math.sin(elapsed)*.08;beams.rotation.y=Math.sin(elapsed*.12)*.05;for (let i = food.length - 1; i >= 0; i--) {
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);if(!paused){elapsed+=dt;updateFishAI(dt);bubbles.forEach(({mesh,speed,drift})=>{mesh.position.y+=speed*dt;mesh.position.x+=Math.sin(elapsed+drift)*dt*.12;if(mesh.position.y>13){mesh.position.y=-4;mesh.position.x=(Math.random()-.5)*40;}});jellyGroup.position.y=5+Math.sin(elapsed*1.2)*.5;
+turtle.position.x=11+Math.sin(elapsed*.22)*3;
+turtle.position.y=1.1+Math.sin(elapsed*.8)*.35;
+turtle.rotation.y=Math.sin(elapsed*.22)*.18;
+pearls.forEach((p,i)=>{if(p.visible){p.rotation.y+=dt*.8;p.position.y+=Math.sin(elapsed*2+i)*dt*.025;}});
+for(let i=sonarWaves.length-1;i>=0;i--){const w=sonarWaves[i];w.life+=dt;w.mesh.scale.setScalar(1+w.life*3.2);w.mesh.material.opacity=Math.max(0,.85-w.life*.16);if(w.life>5){scene.remove(w.mesh);w.mesh.geometry.dispose();w.mesh.material.dispose();sonarWaves.splice(i,1);}}jellyGroup.rotation.z=Math.sin(elapsed)*.08;beams.rotation.y=Math.sin(elapsed*.12)*.05;for (let i = food.length - 1; i >= 0; i--) {
   const f = food[i];
   f.life += dt;
   f.mesh.position.y -= dt * .6;
